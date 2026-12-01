@@ -15,6 +15,9 @@ defmodule TeslaMate.Settings.GlobalSettings do
     field :language, :string
     field :theme_mode, Ecto.Enum, values: [:light, :system, :dark], default: :system
 
+    field :webhook_url, :string
+    field :unavailable_alert_threshold, :integer, default: 5
+
     timestamps()
   end
 
@@ -93,7 +96,9 @@ defmodule TeslaMate.Settings.GlobalSettings do
       :base_url,
       :grafana_url,
       :language,
-      :theme_mode
+      :theme_mode,
+      :webhook_url,
+      :unavailable_alert_threshold
     ])
     |> validate_required([
       :unit_of_length,
@@ -101,12 +106,16 @@ defmodule TeslaMate.Settings.GlobalSettings do
       :unit_of_pressure,
       :preferred_range,
       :language,
-      :theme_mode
+      :theme_mode,
+      :unavailable_alert_threshold
     ])
     |> update_change(:base_url, &trim_url/1)
     |> update_change(:grafana_url, &trim_url/1)
+    |> update_change(:webhook_url, &trim_url/1)
     |> validate_url(:base_url)
     |> validate_url(:grafana_url)
+    |> validate_url(:webhook_url)
+    |> validate_number(:unavailable_alert_threshold, greater_than: 0)
     |> validate_inclusion(:language, Map.values(@supported_languages),
       message: "is not supported"
     )

@@ -177,6 +177,16 @@ defmodule TeslaMate.Log do
     |> Repo.one()
   end
 
+  def get_earliest_state_after(%Car{id: id}, %DateTime{} = datetime) do
+    State
+    |> where([s], s.car_id == ^id and s.start_date > ^datetime)
+    |> order_by(asc: :start_date)
+    |> limit(1)
+    |> Repo.one()
+  end
+
+  def get_earliest_state_after(%Car{}, nil), do: nil
+
   defp create_state(%Car{id: id}, attrs) do
     %State{car_id: id}
     |> State.changeset(attrs)

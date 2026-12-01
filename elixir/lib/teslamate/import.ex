@@ -3,10 +3,12 @@ defmodule TeslaMate.Import do
 
   require Logger
 
+  import Ecto.Query, warn: false
+
   alias TeslaMate.Settings.CarSettings
   alias TeslaMate.Vehicles.Vehicle
-  alias TeslaMate.{Vehicles, Repair, Log}
-  alias TeslaMate.Log.{Car, State}
+  alias TeslaMate.{Vehicles, Repair, Log, Repo}
+  alias TeslaMate.Log.{Car, State, Drive, ChargingProcess, Position}
 
   alias __MODULE__.{
     Status,
@@ -34,6 +36,7 @@ defmodule TeslaMate.Import do
     date_limit_captured: false,
     car: nil,
     pids: %{},
+    counts_before: %{},
     deps: %{}
   )
 
@@ -275,7 +278,17 @@ defmodule TeslaMate.Import do
   end
 
   def handle_event(:info, :done, :running, %Data{car: car, pids: %{api: api, veh: veh}} = data) do
-    Logger.info("Import complete!")
+    counts_after = current_counts(car)
+
+    imported =
+      Map.new(counts_after, fn {key, count} ->
+        {key, count - Map.get(data.counts_before, key, 0)}
+      end)
+
+    Logger.info(
+      "Import complete! Imported #{imported.drives} drive(s), " <>
+        "#{imported.charges} charge(s), #{imported.positions} position(s) for #{car.name}"
+    )
 
     true = Process.exit(veh, :kill)
     true = Process.exit(api, :normal)
@@ -452,15 +465,30 @@ defmodule TeslaMate.Import do
     %Car{car | settings: settings}
   end
 
-  defp original_date_limit(%Data{date_limit_captured: true} = data, _car) do
+  defp original_date_limit(%Data{date_limit_captured: true} = data, _car, _streams) do
     {data.date_limit, data}
   end
 
-  defp original_date_limit(%Data{run_id: run_id} = data, %Car{} = car) do
+  defp original_date_limit(%Data{run_id: run_id} = data, %Car{} = car, streams) do
+    csv_start_date = earliest_csv_timestamp(streams)
+
     date_limit =
-      with %State{start_date: date} <- Log.get_earliest_state(car) do
-        date
+      case csv_start_date do
+        %DateTime{} = csv_start_date ->
+          with %State{start_date: date} <- Log.get_earliest_state_after(car, csv_start_date) do
+            date
+          end
+
+        nil ->
+          with %State{start_date: date} <- Log.get_earliest_state(car) do
+            date
+          end
       end
+
+    Logger.info(
+      "Import range for #{car.name}: csv_start=#{inspect(csv_start_date)}, " <>
+        "date_limit=#{inspect(date_limit)}"
+    )
 
     :ok = Checkpoint.capture_date_limit(run_id, date_limit)
 
@@ -500,7 +528,8 @@ defmodule TeslaMate.Import do
   defp start_import(%Data{} = data, %Car{} = car, streams) do
     :ok = Log.complete_current_state(car)
 
-    {date_limit, data} = original_date_limit(data, car)
+    {date_limit, data} = original_date_limit(data, car, streams)
+    counts_before = current_counts(car)
 
     api_name = :"api_#{car.name}"
 
@@ -520,8 +549,38 @@ defmodule TeslaMate.Import do
         deps_api: {FakeApi, api_name}
       )
 
-    {:keep_state, %Data{data | car: car, pids: %{veh: veh, api: api}},
+    {:keep_state,
+     %Data{data | car: car, pids: %{veh: veh, api: api}, counts_before: counts_before},
      {:next_event, :internal, :broadcast}}
+  end
+
+  defp earliest_csv_timestamp(streams) do
+    alias TeslaApi.Vehicle.State.Drive
+    alias TeslaApi.Vehicle, as: Veh
+
+    streams
+    |> Enum.find_value(fn {_file_id, stream} ->
+      try do
+        Enum.find_value(stream, fn
+          {:vehicle, %Veh{drive_state: %Drive{timestamp: ts}}} when is_number(ts) -> ts
+          _ -> nil
+        end)
+      catch
+        :vehicle_changed -> nil
+      end
+    end)
+    |> case do
+      ts when is_number(ts) -> DateTime.from_unix!(ts, :millisecond)
+      _ -> nil
+    end
+  end
+
+  defp current_counts(%Car{id: id}) do
+    %{
+      drives: Repo.aggregate(from(d in Drive, where: d.car_id == ^id), :count),
+      charges: Repo.aggregate(from(c in ChargingProcess, where: c.car_id == ^id), :count),
+      positions: Repo.aggregate(from(p in Position, where: p.car_id == ^id), :count)
+    }
   end
 
   defp parse_fname(name) do

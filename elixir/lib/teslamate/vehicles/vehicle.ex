@@ -65,7 +65,9 @@ defmodule TeslaMate.Vehicles.Vehicle do
               # Poll positions stored for the current drive since its last stream
               # position or its start (see drive_position_stored/2), from which
               # Log.in_stream_gap?/1 tells whether the next poll lies in a stream gap.
-              polls_since_stream_position: 0
+              polls_since_stream_position: 0,
+              consecutive_errors: 0,
+              alert_sent: false
   end
 
   @asleep_interval 30
@@ -407,6 +409,7 @@ defmodule TeslaMate.Vehicles.Vehicle do
   def handle_event(:info, {ref, fetch_result}, state, %Data{task: %Task{ref: ref}} = data)
       when is_reference(ref) do
     data = %Data{data | task: nil}
+    data = on_fetch_result(data, fetch_result)
 
     case fetch_result do
       {:ok, %Vehicle{state: "online"} = vehicle} ->
@@ -584,6 +587,8 @@ defmodule TeslaMate.Vehicles.Vehicle do
 
         :ok = fuse_name(:api_error, data.car.id) |> :fuse.circuit_disable()
 
+        data = fire_unavailable_alert(data, :not_signed_in)
+
         # Stop polling
         {:next_state, :start, reset_activity(data), [broadcast_fetch(false), broadcast_summary()]}
 
@@ -618,6 +623,8 @@ defmodule TeslaMate.Vehicles.Vehicle do
         unless reason in [:timeout, :unauthorized] do
           :ok = fuse_name(:api_error, data.car.id) |> :fuse.melt()
         end
+
+        data = on_fetch_error(data, reason)
 
         interval =
           case state do
@@ -2438,6 +2445,97 @@ defmodule TeslaMate.Vehicles.Vehicle do
 
   defp geofence_name(%GeoFence{name: name}), do: name
   defp geofence_name(_), do: nil
+
+  defp on_fetch_result(%Data{} = data, {:ok, %Vehicle{}}) do
+    data = maybe_fire_recovery_alert(data)
+    %Data{data | consecutive_errors: 0, alert_sent: false}
+  end
+
+  defp on_fetch_result(%Data{} = data, _fetch_result), do: data
+
+  defp on_fetch_error(%Data{} = data, reason) do
+    data = %Data{data | consecutive_errors: data.consecutive_errors + 1}
+    maybe_fire_unavailable_alert(data, reason)
+  end
+
+  defp maybe_fire_unavailable_alert(%Data{alert_sent: true} = data, _reason), do: data
+
+  defp maybe_fire_unavailable_alert(%Data{consecutive_errors: errors} = data, reason) do
+    settings = global_settings(data)
+    threshold = (settings && settings.unavailable_alert_threshold) || 5
+
+    if errors >= threshold do
+      send_unavailable_alert(data, settings, reason)
+    else
+      data
+    end
+  end
+
+  defp fire_unavailable_alert(%Data{alert_sent: true} = data, _reason), do: data
+
+  defp fire_unavailable_alert(%Data{} = data, reason) do
+    send_unavailable_alert(data, global_settings(data), reason)
+  end
+
+  defp send_unavailable_alert(%Data{import?: true} = data, _settings, _reason), do: data
+
+  defp send_unavailable_alert(%Data{} = data, settings, reason) do
+    url = settings && settings.webhook_url
+
+    if is_binary(url) and url != "" do
+      Logger.warning(
+        "Vehicle unavailable (#{format_error(reason)}, #{data.consecutive_errors} consecutive), firing webhook",
+        car_id: data.car.id
+      )
+
+      payload = %{
+        type: "unavailable",
+        car_id: data.car.id,
+        car_name: data.car.name,
+        consecutive_errors: data.consecutive_errors,
+        last_error: format_error(reason),
+        timestamp: DateTime.utc_now() |> DateTime.to_iso8601()
+      }
+
+      :ok = TeslaMate.Webhook.notify(url, payload)
+      %Data{data | alert_sent: true}
+    else
+      data
+    end
+  end
+
+  defp maybe_fire_recovery_alert(%Data{import?: true} = data), do: data
+
+  defp maybe_fire_recovery_alert(%Data{alert_sent: false} = data), do: data
+
+  defp maybe_fire_recovery_alert(%Data{} = data) do
+    url = with %{webhook_url: url} <- global_settings(data), do: url
+
+    if is_binary(url) and url != "" do
+      Logger.info("Vehicle recovered, firing recovery webhook", car_id: data.car.id)
+
+      payload = %{
+        type: "recovery",
+        car_id: data.car.id,
+        car_name: data.car.name,
+        timestamp: DateTime.utc_now() |> DateTime.to_iso8601()
+      }
+
+      :ok = TeslaMate.Webhook.notify(url, payload)
+    end
+
+    data
+  end
+
+  defp global_settings(%Data{deps: deps}) do
+    call(deps.settings, :get_global_settings!, [])
+  rescue
+    _ -> nil
+  end
+
+  defp format_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_error(reason) when is_binary(reason), do: reason
+  defp format_error(reason), do: inspect(reason)
 
   defp broadcast_summary, do: {:next_event, :internal, :broadcast_summary}
   defp publish_changes, do: {:next_event, :internal, :publish_changes}

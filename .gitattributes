@@ -1,0 +1,3 @@
+# Force shell scripts to use LF so Docker images built on Windows don't break
+*.sh text eol=lf
+entrypoint.sh text eol=lf

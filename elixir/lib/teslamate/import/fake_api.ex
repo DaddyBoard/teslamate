@@ -15,7 +15,8 @@ defmodule TeslaMate.Import.FakeApi do
               current_chunk: nil,
               date_limit: nil,
               finished?: false,
-              abort_reason: nil
+              abort_reason: nil,
+              processed: 0
   end
 
   # API
@@ -184,12 +185,21 @@ defmodule TeslaMate.Import.FakeApi do
 
           {:event, %Vehicle{} = vehicle, %State{} = state}
           when vehicle.drive_state.timestamp >= state.date_limit ->
+            Logger.info(
+              "Reached date_limit after #{state.processed} row(s), skipping remaining rows"
+            )
+
             processing_complete(state)
 
           {:event, %Vehicle{} = vehicle, %State{} = state} ->
             GenServer.reply(from, {:ok, vehicle})
 
-            state = %State{state | waiters: :queue.drop(state.waiters)}
+            state = %State{
+              state
+              | waiters: :queue.drop(state.waiters),
+                processed: state.processed + 1
+            }
+
             serve_waiters(state)
 
           {:error, :chunk_not_yet_received, %State{} = state} ->
@@ -204,6 +214,7 @@ defmodule TeslaMate.Import.FakeApi do
   end
 
   defp processing_complete(%State{} = state) do
+    Logger.info("Processed #{state.processed} row(s)")
     send(state.pid, {:done, state.current_chunk})
     send(state.pid, :done)
     finish_processing(state)

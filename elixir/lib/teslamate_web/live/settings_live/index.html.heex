@@ -449,6 +449,50 @@
       </div>
     </div>
   </div>
+
+  <div class="columns is-mobile is-centered">
+    <div class="column">
+      <h2 class="title is-4">{gettext("Notifications")}</h2>
+      <div class="field is-horizontal center-vertically">
+        <div class="field-label is-normal">
+          {label(f, :webhook_url, gettext("Webhook URL"), class: "label")}
+        </div>
+        <div class="field-body">
+          <div class="field">
+            <div class="control">
+              {text_input(f, :webhook_url,
+                type: :url,
+                class: "input",
+                phx_debounce: "blur",
+                placeholder: "https://example.com/webhook"
+              )}
+            </div>
+            <p class="help is-danger">{error_tag(f, :webhook_url)}</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="field is-horizontal center-vertically">
+        <div class="field-label is-normal">
+          {label(f, :unavailable_alert_threshold, gettext("Unavailable Alert Threshold"),
+            class: "label"
+          )}
+        </div>
+        <div class="field-body">
+          <div class="field">
+            <div class="control">
+              {number_input(f, :unavailable_alert_threshold,
+                class: "input",
+                min: 1,
+                phx_debounce: "blur"
+              )}
+            </div>
+            <p class="help is-danger">{error_tag(f, :unavailable_alert_threshold)}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 </.form>
 
 <div class="columns is-mobile is-centered">
